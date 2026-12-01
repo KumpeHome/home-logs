@@ -15,19 +15,19 @@ dependencies = [
     "cryptography==50.0.0",
     "PyJWT==2.15.1",
     "jsonschema==4.26.0",
-    "pypdf==6.19.0",
+    "pypdf==7.2.0",
     "reportlab==5.0.0",
     "python-multipart==0.0.32",
     "email-validator==2.3.0",
-    "pillow==12.3.0",
-    "pillow-heif==1.6.0",
+    "pillow==13.0.0",
+    "pillow-heif==1.9.0",
 ]
 
 [project.optional-dependencies]
 dev = [
     "pytest==9.1.1",
     "pytest-asyncio==1.4.0",
-    "black==26.5.1",
+    "black==26.10.1",
     "ruff==0.16.3",
 ]
 

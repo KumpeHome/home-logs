@@ -29,9 +29,13 @@ describe('security dependency pins', () => {
 
   it('pins packages above the open Dependabot vulnerable ranges', () => {
     expect(atLeast(packageVersion('@angular/router'), [22, 2, 0])).toBe(true);
-    expect(atLeast(packageVersion('undici'), [7, 29, 1])).toBe(true);
+    expect(atLeast(packageVersion('undici'), [7, 30, 2])).toBe(true);
     expect(atLeast(packageVersion('piscina'), [5, 3, 2])).toBe(true);
-    expect(atLeast(packageVersion('fast-uri'), [3, 1, 8])).toBe(true);
+    expect(atLeast(packageVersion('fast-uri'), [3, 1, 9])).toBe(true);
+    expect(atLeast(packageVersion('vite'), [8, 4, 0])).toBe(true);
+    expect(atLeast(packageVersion('zod'), [4, 6, 7])).toBe(true);
+    expect(atLeast(packageVersion('@vitest/mocker'), [4, 1, 12])).toBe(true);
+    expect(atLeast(packageVersion('@modelcontextprotocol/server'), [2, 4, 0])).toBe(true);
     const ipAddress = packageVersion('ip-address');
     expect(ipAddress === '' || atLeast(ipAddress, [10, 7, 1])).toBe(true);
   });
