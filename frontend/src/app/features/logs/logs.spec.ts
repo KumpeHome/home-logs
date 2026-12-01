@@ -9,7 +9,7 @@ const apiMock = {
   hid: () => 'h1',
   timezone: () => 'America/Chicago',
   get: (path: string) => {
-    if (path === '/form-types') {
+    if (path.startsWith('/form-types')) {
       return of([
         {
           code: 'medication_administration',
@@ -266,7 +266,7 @@ describe('LogsPage journal photos', () => {
             hid: () => 'h1',
             timezone: () => 'America/Chicago',
             get: (path: string) => {
-              if (path === '/form-types') {
+              if (path.startsWith('/form-types')) {
                 return of([
                   {
                     code: 'journal_entry',
@@ -344,7 +344,7 @@ describe('LogsPage journal photos', () => {
             hid: () => 'h1',
             timezone: () => 'America/Chicago',
             get: (path: string) => {
-              if (path === '/form-types') {
+              if (path.startsWith('/form-types')) {
                 return of([
                   {
                     code: 'incident',
@@ -401,7 +401,7 @@ describe('LogsPage journal photos', () => {
             hid: () => 'h1',
             timezone: () => 'America/Chicago',
             get: (path: string) => {
-              if (path === '/form-types') {
+              if (path.startsWith('/form-types')) {
                 return of([
                   {
                     code: 'incident',
@@ -467,7 +467,7 @@ describe('LogsPage journal photos', () => {
             hid: () => 'h1',
             timezone: () => 'America/Chicago',
             get: (path: string) => {
-              if (path === '/form-types') {
+              if (path.startsWith('/form-types')) {
                 return of([
                   {
                     code: 'incident',
@@ -539,7 +539,7 @@ describe('LogsPage training certificates', () => {
             hid: () => 'h1',
             timezone: () => 'America/Chicago',
             get: (path: string) => {
-              if (path === '/form-types') {
+              if (path.startsWith('/form-types')) {
                 return of([
                   {
                     code: 'training',
@@ -595,5 +595,150 @@ describe('LogsPage training certificates', () => {
     expect(uploaded.length).toBe(1);
     expect(uploaded[0].path).toContain('/logs/log-12/attachments');
     expect((uploaded[0].form.get('file') as File).name).toBe('cpr.pdf');
+  });
+});
+
+describe('LogsPage visible data', () => {
+  it('loads form names and a short recent history, then one schema when continuing', async () => {
+    const paths: string[] = [];
+    await TestBed.resetTestingModule();
+    await TestBed.configureTestingModule({
+      imports: [LogsPage],
+      providers: [
+        provideHttpClient(),
+        provideRouter([]),
+        {
+          provide: ApiService,
+          useValue: {
+            hid: () => 'h1',
+            timezone: () => 'America/Chicago',
+            get: (path: string) => {
+              paths.push(path);
+              if (path === '/form-types?summary=true') {
+                return of([
+                  {
+                    code: 'daily_care',
+                    name: 'Daily Care Log',
+                    description: 'Meals and mood',
+                    scope: 'member',
+                  },
+                ]);
+              }
+              if (path === '/form-types/daily_care') {
+                return of({
+                  code: 'daily_care',
+                  name: 'Daily Care Log',
+                  description: 'Meals and mood',
+                  scope: 'member',
+                  schema: { properties: { mood: { title: 'Mood / behavior' } } },
+                });
+              }
+              if (path.includes('/members')) {
+                return of([{ id: 'm1', legal_name: 'Casey Child' }]);
+              }
+              if (path.includes('summary=true') && path.includes('limit=25')) {
+                return of([
+                  {
+                    id: 'log-1',
+                    form_name: 'Daily Care Log',
+                    occurred_at: '2026-08-19T15:00:00Z',
+                    status: 'submitted',
+                    subject_name: 'Riley Record',
+                  },
+                ]);
+              }
+              return of([]);
+            },
+          },
+        },
+      ],
+    }).compileComponents();
+    const fixture = TestBed.createComponent(LogsPage);
+    fixture.detectChanges();
+    await fixture.whenStable();
+    fixture.detectChanges();
+    expect(paths).toContain('/form-types?summary=true');
+    expect(paths.some((path) => path.includes('/logs?summary=true&limit=25'))).toBe(true);
+    const host = fixture.nativeElement as HTMLElement;
+    expect(host.textContent).toContain('Riley Record');
+    expect(host.textContent).not.toContain('No records yet');
+    const page = fixture.componentInstance;
+    page.formCode = 'daily_care';
+    page.memberId = 'm1';
+    page.start();
+    fixture.detectChanges();
+    await fixture.whenStable();
+    fixture.detectChanges();
+    expect(paths).toContain('/form-types/daily_care');
+    expect(fixture.nativeElement.textContent).toContain('Mood / behavior');
+  });
+
+  it('keeps the form the user selected when an earlier schema arrives late', async () => {
+    const dailyCare = new Subject<unknown>();
+    await TestBed.resetTestingModule();
+    await TestBed.configureTestingModule({
+      imports: [LogsPage],
+      providers: [
+        provideHttpClient(),
+        provideRouter([]),
+        {
+          provide: ApiService,
+          useValue: {
+            hid: () => 'h1',
+            timezone: () => 'America/Chicago',
+            get: (path: string) => {
+              if (path === '/form-types?summary=true') {
+                return of([
+                  {
+                    code: 'daily_care',
+                    name: 'Daily Care Log',
+                    description: 'Meals',
+                    scope: 'member',
+                  },
+                  { code: 'journal_entry', name: 'Journal', description: 'Notes', scope: 'member' },
+                ]);
+              }
+              if (path === '/form-types/daily_care') {
+                return dailyCare.asObservable();
+              }
+              if (path === '/form-types/journal_entry') {
+                return of({
+                  code: 'journal_entry',
+                  name: 'Journal',
+                  description: 'Notes',
+                  scope: 'member',
+                  schema: { properties: { incident: { title: 'Incident' } } },
+                });
+              }
+              if (path.includes('/logs')) {
+                return of([]);
+              }
+              return of([]);
+            },
+          },
+        },
+      ],
+    }).compileComponents();
+    const fixture = TestBed.createComponent(LogsPage);
+    fixture.detectChanges();
+    await fixture.whenStable();
+    const page = fixture.componentInstance;
+    page.formCode = 'daily_care';
+    page.start();
+    page.formCode = 'journal_entry';
+    page.start();
+    fixture.detectChanges();
+    await fixture.whenStable();
+    dailyCare.next({
+      code: 'daily_care',
+      name: 'Daily Care Log',
+      description: 'Meals',
+      scope: 'member',
+      schema: { properties: { mood: { title: 'Mood / behavior' } } },
+    });
+    fixture.detectChanges();
+    expect(page.selected()?.code).toBe('journal_entry');
+    expect(fixture.nativeElement.textContent).toContain('Incident');
+    expect(fixture.nativeElement.textContent).not.toContain('Mood / behavior');
   });
 });

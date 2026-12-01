@@ -6,8 +6,8 @@ from datetime import UTC, date, datetime
 from io import BytesIO, StringIO
 from pathlib import Path
 
-from sqlalchemy import select
-from sqlalchemy.orm import Session
+from sqlalchemy import func, select
+from sqlalchemy.orm import Session, defer, joinedload
 
 from app.core.errors import DomainError
 from app.exports.pdfs import append_pdfs, paragraph_text
@@ -64,26 +64,38 @@ def _household_tz(db: Session, household_id: str) -> str:
     return household.timezone if household and household.timezone else "America/Chicago"
 
 
+def _form_type_row(item, *, include_schema: bool) -> dict:
+    row = {
+        "code": item.code,
+        "name": item.name,
+        "category": item.category,
+        "scope": item.scope,
+        "description": item.description,
+        "allows_photos": item.allows_photos,
+        "allows_certificates": item.allows_certificates,
+    }
+    if include_schema:
+        row["schema"] = item.schema
+    return row
+
+
 class LogService:
     def __init__(self, db: Session, files: LocalFileStore | None = None) -> None:
         self.db = db
         self.households = HouseholdService(db)
         self.files = files or LocalFileStore()
 
-    def list_types(self) -> list[dict]:
+    def list_types(self, *, include_schema: bool = True) -> list[dict]:
         return [
-            {
-                "code": item.code,
-                "name": item.name,
-                "category": item.category,
-                "scope": item.scope,
-                "description": item.description,
-                "schema": item.schema,
-                "allows_photos": item.allows_photos,
-                "allows_certificates": item.allows_certificates,
-            }
-            for item in FORM_TYPES
+            _form_type_row(item, include_schema=include_schema) for item in FORM_TYPES
         ]
+
+    def type_detail(self, code: str) -> dict:
+        try:
+            item = get_form_type(code)
+        except DomainError as exc:
+            raise DomainError(exc.message, 404) from exc
+        return _form_type_row(item, include_schema=True)
 
     def create(
         self, household_id: str, data: LogCreate, actor, recorder: HouseholdMember
@@ -177,16 +189,23 @@ class LogService:
         status: str | None = None,
         occurred_from: date | datetime | None = None,
         occurred_to: date | datetime | None = None,
+        limit: int | None = None,
+        summary: bool = False,
+        exclude_drafts: bool = False,
     ) -> list[LogEntry]:
+        if form_type_codes is not None and len(list(form_type_codes)) == 0:
+            return []
         stmt = select(LogEntry).where(LogEntry.household_id == household_id)
-        if form_type_codes:
-            stmt = stmt.where(LogEntry.form_type_code.in_(form_type_codes))
+        if form_type_codes is not None:
+            stmt = stmt.where(LogEntry.form_type_code.in_(list(form_type_codes)))
         elif form_type_code:
             stmt = stmt.where(LogEntry.form_type_code == form_type_code)
         if member_id:
             stmt = stmt.where(LogEntry.subject_member_id == member_id)
         if status:
             stmt = stmt.where(LogEntry.status == status)
+        if exclude_drafts:
+            stmt = stmt.where(LogEntry.status != "draft")
         tz_name = _household_tz(self.db, household_id)
         start = range_start_utc(occurred_from, tz_name)
         if start is not None:
@@ -194,8 +213,22 @@ class LogService:
         end = range_end_utc(occurred_to, tz_name)
         if end is not None:
             stmt = stmt.where(LogEntry.occurred_at < end)
+        if summary:
+            stmt = stmt.options(defer(LogEntry.payload))
         stmt = stmt.order_by(LogEntry.occurred_at.desc())
+        if limit is not None:
+            stmt = stmt.limit(limit)
         return list(self.db.scalars(stmt))
+
+    def count_logs(self, household_id: str, *, status: str | None = None) -> int:
+        stmt = (
+            select(func.count())
+            .select_from(LogEntry)
+            .where(LogEntry.household_id == household_id)
+        )
+        if status:
+            stmt = stmt.where(LogEntry.status == status)
+        return int(self.db.scalar(stmt) or 0)
 
     def get(self, household_id: str, log_id: str) -> LogEntry:
         entry = self.db.get(LogEntry, log_id)
@@ -1022,14 +1055,28 @@ class DashboardService:
         self.logs = LogService(db)
 
     def snapshot(self, household_id: str) -> dict:
-        members = self.households.list_members(household_id, include_inactive=True)
+        members = self.households.list_members(
+            household_id, include_inactive=True, include_medications=True
+        )
         active = [m for m in members if m.status == "active"]
         inactive = [m for m in members if m.status != "active"]
-        drafts = self.logs.list_logs(household_id, status="draft")
-        recent = self.logs.list_logs(household_id)[:10]
+        drafts = self.logs.count_logs(household_id, status="draft")
+        recent = self.logs.list_logs(household_id, limit=10, summary=True)
+        tz_name = _household_tz(self.db, household_id)
+        today = local_date(datetime.now(UTC), tz_name)
+        given_today = {
+            (entry.subject_member_id, (entry.payload or {}).get("medication_id"))
+            for entry in self.logs.list_logs(
+                household_id,
+                form_type_code="medication_administration",
+                occurred_from=today,
+                occurred_to=today,
+                exclude_drafts=True,
+            )
+            if entry.subject_member_id and (entry.payload or {}).get("medication_id")
+        }
         meds_due = []
         now = datetime.now().strftime("%H:%M")
-        today = datetime.now().strftime("%Y-%m-%d")
         for member in active:
             profile = member.profile
             if not profile:
@@ -1042,42 +1089,38 @@ class DashboardService:
                     on=date.today(),
                 ):
                     continue
-                times = med.schedule_times or []
-                for when in times:
-                    given_today = any(
-                        entry.form_type_code == "medication_administration"
-                        and entry.subject_member_id == member.id
-                        and entry.occurred_at.strftime("%Y-%m-%d") == today
-                        and entry.payload.get("medication_id") == med.id
-                        and entry.status != "draft"
-                        for entry in recent
+                if (member.id, med.id) in given_today:
+                    continue
+                for when in med.schedule_times or []:
+                    meds_due.append(
+                        {
+                            "member_id": member.id,
+                            "member_name": legal_name(profile),
+                            "medication_id": med.id,
+                            "medication_name": med.name,
+                            "dose": med.dose,
+                            "scheduled_time": when,
+                            "is_overdue": when <= now,
+                        }
                     )
-                    if not given_today:
-                        meds_due.append(
-                            {
-                                "member_id": member.id,
-                                "member_name": legal_name(profile),
-                                "medication_id": med.id,
-                                "medication_name": med.name,
-                                "dose": med.dose,
-                                "scheduled_time": when,
-                                "is_overdue": when <= now,
-                            }
-                        )
-        visits = [
-            serialize_log(entry, self.db)
-            for entry in self.logs.list_logs(household_id)
-            if entry.form_type_code
-            in {"case_worker_visit", "court_hearing", "family_visit"}
-        ][:8]
+        visits = self.logs.list_logs(
+            household_id,
+            form_type_codes=(
+                "case_worker_visit",
+                "court_hearing",
+                "family_visit",
+            ),
+            limit=8,
+            summary=True,
+        )
         return {
             "active_members": len(active),
             "inactive_members": len(inactive),
-            "drafts": len(drafts),
+            "drafts": drafts,
             "meds_due": meds_due,
             "refills_needed": _refills_needed(self.db, household_id, active),
-            "recent_logs": [serialize_log(entry, self.db) for entry in recent],
-            "upcoming": visits,
+            "recent_logs": serialize_logs(recent, self.db, summary=True),
+            "upcoming": serialize_logs(visits, self.db, summary=True),
             "members": [serialize_member(m) for m in active],
         }
 
@@ -1196,14 +1239,14 @@ def serialize_member(member: HouseholdMember) -> dict:
     }
 
 
-def serialize_profile(profile: PersonProfile) -> dict:
+def serialize_profile(profile: PersonProfile, sections: set[str] | None = None) -> dict:
     def dump(items, fields):
         rows = []
         for item in items:
             rows.append({"id": item.id, **{f: getattr(item, f) for f in fields}})
         return rows
 
-    return {
+    data = {
         "id": profile.id,
         "member_id": profile.member_id,
         "first_name": profile.first_name,
@@ -1235,37 +1278,79 @@ def serialize_profile(profile: PersonProfile) -> dict:
         "clothing_pants": profile.clothing_pants,
         "clothing_shoes": profile.clothing_shoes,
         "notes": profile.notes,
-        "allergies": dump(
+    }
+    wants_all = sections is None
+
+    def wants(name: str) -> bool:
+        return wants_all or name in sections
+
+    if wants("health"):
+        data["allergies"] = dump(
             profile.allergies, ["allergen", "severity", "reaction", "verified_on"]
-        ),
-        "medications": [serialize_medication(item) for item in profile.medications],
-        "diagnoses": dump(
+        )
+        data["medications"] = [
+            serialize_medication(item) for item in profile.medications
+        ]
+        data["diagnoses"] = dump(
             profile.diagnoses, ["name", "code", "onset", "status", "notes"]
-        ),
-        "disabilities": dump(profile.disabilities, ["name", "accommodations", "notes"]),
-        "clinicians": dump(
+        )
+        data["disabilities"] = dump(
+            profile.disabilities, ["name", "accommodations", "notes"]
+        )
+        data["otc_medications"] = [
+            serialize_assignment(item) for item in profile.otc_assignments
+        ]
+    if wants("team"):
+        data["clinicians"] = dump(
             profile.clinicians, ["role", "name", "clinic", "phone", "fax", "address"]
-        ),
-        "professional_contacts": dump(
+        )
+        data["professional_contacts"] = dump(
             profile.professional_contacts,
             ["role", "name", "agency", "phone", "email", "visit_cadence"],
-        ),
-        "emergency_contacts": dump(
+        )
+        data["emergency_contacts"] = dump(
             profile.emergency_contacts,
             ["name", "relationship", "phone", "email", "address", "is_primary"],
-        ),
-        "otc_medications": [
-            serialize_assignment(item) for item in profile.otc_assignments
-        ],
+        )
+    return data
+
+
+def serialize_logs(
+    entries: list[LogEntry], db: Session, *, summary: bool = False
+) -> list[dict]:
+    names = _subject_names(db, entries)
+    return [serialize_log(entry, db, summary=summary, names=names) for entry in entries]
+
+
+def _subject_names(db: Session, entries: list[LogEntry]) -> dict[str, str]:
+    member_ids = {
+        entry.subject_member_id for entry in entries if entry.subject_member_id
     }
+    if not member_ids:
+        return {}
+    rows = db.scalars(
+        select(HouseholdMember)
+        .options(joinedload(HouseholdMember.profile))
+        .where(HouseholdMember.id.in_(member_ids))
+    ).unique()
+    return {row.id: legal_name(row.profile) for row in rows}
 
 
-def serialize_log(entry: LogEntry, db: Session) -> dict:
+def serialize_log(
+    entry: LogEntry,
+    db: Session,
+    *,
+    summary: bool = False,
+    names: dict[str, str] | None = None,
+) -> dict:
     member_name = None
     if entry.subject_member_id:
-        member = db.get(HouseholdMember, entry.subject_member_id)
-        member_name = legal_name(member.profile) if member else None
-    return {
+        if names is not None:
+            member_name = names.get(entry.subject_member_id)
+        else:
+            member = db.get(HouseholdMember, entry.subject_member_id)
+            member_name = legal_name(member.profile) if member else None
+    row = {
         "id": entry.id,
         "household_id": entry.household_id,
         "form_type_code": entry.form_type_code,
@@ -1275,10 +1360,13 @@ def serialize_log(entry: LogEntry, db: Session) -> dict:
         "recorded_by_id": entry.recorded_by_id,
         "occurred_at": iso_utc(entry.occurred_at),
         "status": entry.status,
-        "payload": entry.payload,
         "amended_from_id": entry.amended_from_id,
-        "attachments": [
-            {"id": a.id, "filename": a.filename, "content_type": a.content_type}
-            for a in entry.attachments
-        ],
     }
+    if summary:
+        return row
+    row["payload"] = entry.payload
+    row["attachments"] = [
+        {"id": item.id, "filename": item.filename, "content_type": item.content_type}
+        for item in entry.attachments
+    ]
+    return row

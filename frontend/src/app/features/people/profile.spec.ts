@@ -1,7 +1,7 @@
 import { TestBed } from '@angular/core/testing';
 import { provideRouter, Router } from '@angular/router';
 import { provideHttpClient } from '@angular/common/http';
-import { of } from 'rxjs';
+import { of, Subject, take, throwError } from 'rxjs';
 import { ApiService } from '../../core/api.service';
 import { ProfilePage } from './profile';
 
@@ -109,7 +109,7 @@ const apiMock = {
   hid: () => 'h1',
   timezone: () => 'America/Chicago',
   get: (path: string) => {
-    if (path.endsWith('/profile')) {
+    if (path.includes('/profile')) {
       return of(PROFILE);
     }
     if (path.endsWith('/members/m1')) {
@@ -132,17 +132,16 @@ const apiMock = {
         },
       ]);
     }
-    if (path === '/form-types') {
-      return of([
-        {
-          code: 'personal_belonging',
-          schema: {
-            properties: {
-              item_category: { enum: ['Shoes', 'Other'] },
-            },
+    if (path.startsWith('/form-types')) {
+      const form = {
+        code: 'personal_belonging',
+        schema: {
+          properties: {
+            item_category: { enum: ['Shoes', 'Other'] },
           },
         },
-      ]);
+      };
+      return of(path.includes('personal_belonging') ? form : [form]);
     }
     if (path.includes('form_type_code=personal_belonging')) {
       return of([
@@ -476,5 +475,199 @@ describe('ProfilePage permissions', () => {
         { resource: 'form.sibling_contact', action: 'add' },
       ]),
     );
+  });
+});
+
+describe('ProfilePage visible data', () => {
+  it('loads overview fields first and fetches other sections when their tab opens', async () => {
+    const paths: string[] = [];
+    await TestBed.resetTestingModule();
+    await TestBed.configureTestingModule({
+      imports: [ProfilePage],
+      providers: [
+        provideHttpClient(),
+        provideRouter([{ path: 'people/:id', component: ProfilePage }]),
+        {
+          provide: ApiService,
+          useValue: {
+            hid: () => 'h1',
+            timezone: () => 'America/Chicago',
+            get: (path: string) => {
+              paths.push(path);
+              if (path.includes('/profile')) {
+                return of(PROFILE);
+              }
+              if (path.includes('/members/')) {
+                return of(MEMBER);
+              }
+              if (path.includes('/otc-medications')) {
+                return of([{ id: 'o1', name: 'Acetaminophen', dose: '325mg', route: 'oral' }]);
+              }
+              return of([]);
+            },
+            post: () => of({}),
+            patch: () => of({}),
+            delete: () => of(undefined),
+            upload: () => of({}),
+          },
+        },
+      ],
+    }).compileComponents();
+    await TestBed.inject(Router).navigateByUrl('/people/m1');
+    const fixture = TestBed.createComponent(ProfilePage);
+    fixture.detectChanges();
+    await fixture.whenStable();
+    expect(paths.some((path) => path.includes('sections=identity'))).toBe(true);
+    expect(paths.some((path) => path.includes('/logs'))).toBe(false);
+    expect(paths.some((path) => path.includes('/documents'))).toBe(false);
+    expect(paths.some((path) => path.includes('/discipline'))).toBe(false);
+    expect(paths.some((path) => path.includes('/enrollments'))).toBe(false);
+    expect(paths.some((path) => path.includes('/otc-medications'))).toBe(false);
+
+    const host = fixture.nativeElement as HTMLElement;
+    const health = Array.from(host.querySelectorAll('button')).find((btn) =>
+      btn.textContent?.includes('Health'),
+    );
+    health?.click();
+    fixture.detectChanges();
+    await fixture.whenStable();
+    expect(paths.some((path) => path.includes('sections=health'))).toBe(true);
+    expect(paths.some((path) => path.includes('/otc-medications'))).toBe(true);
+    expect(paths.some((path) => path.includes('/logs'))).toBe(false);
+
+    const records = Array.from(host.querySelectorAll('button')).find((btn) =>
+      btn.textContent?.includes('Records'),
+    );
+    records?.click();
+    fixture.detectChanges();
+    await fixture.whenStable();
+    expect(paths.some((path) => path.includes('/logs?') && path.includes('summary=true'))).toBe(
+      true,
+    );
+    expect(paths.some((path) => path.includes('/documents'))).toBe(true);
+    expect(paths.some((path) => path.includes('/discipline'))).toBe(true);
+  });
+
+  it('retries a tab whose first request failed', async () => {
+    let healthFails = true;
+    await TestBed.resetTestingModule();
+    await TestBed.configureTestingModule({
+      imports: [ProfilePage],
+      providers: [
+        provideHttpClient(),
+        provideRouter([{ path: 'people/:id', component: ProfilePage }]),
+        {
+          provide: ApiService,
+          useValue: {
+            hid: () => 'h1',
+            timezone: () => 'America/Chicago',
+            get: (path: string) => {
+              if (path.includes('sections=health')) {
+                return healthFails
+                  ? throwError(() => new Error('down'))
+                  : of({
+                      allergies: [
+                        { id: 'a1', allergen: 'Peanuts', severity: 'severe', reaction: 'hives' },
+                      ],
+                      medications: [],
+                    });
+              }
+              if (path.includes('/profile')) {
+                return of({ first_name: 'Casey', last_name: 'Child', member_id: 'm1' });
+              }
+              if (path.includes('/members/')) {
+                return of(MEMBER);
+              }
+              return of([]);
+            },
+            post: () => of({}),
+            patch: () => of({}),
+            delete: () => of(undefined),
+            upload: () => of({}),
+          },
+        },
+      ],
+    }).compileComponents();
+    await TestBed.inject(Router).navigateByUrl('/people/m1');
+    const fixture = TestBed.createComponent(ProfilePage);
+    fixture.detectChanges();
+    await fixture.whenStable();
+    const host = fixture.nativeElement as HTMLElement;
+    const health = () =>
+      Array.from(host.querySelectorAll('button')).find((btn) =>
+        btn.textContent?.includes('Health'),
+      );
+    health()?.click();
+    fixture.detectChanges();
+    await fixture.whenStable();
+    expect(host.textContent).not.toContain('Peanuts');
+    health()?.click();
+    fixture.detectChanges();
+    await fixture.whenStable();
+    healthFails = false;
+    const overview = Array.from(host.querySelectorAll('button')).find((btn) =>
+      btn.textContent?.includes('Overview'),
+    );
+    overview?.click();
+    health()?.click();
+    fixture.detectChanges();
+    await fixture.whenStable();
+    expect(host.textContent).toContain('Peanuts');
+  });
+
+  it('keeps a section that arrived before the overview profile', async () => {
+    const identity = new Subject<Record<string, unknown>>();
+    const health = new Subject<Record<string, unknown>>();
+    await TestBed.resetTestingModule();
+    await TestBed.configureTestingModule({
+      imports: [ProfilePage],
+      providers: [
+        provideHttpClient(),
+        provideRouter([{ path: 'people/:id', component: ProfilePage }]),
+        {
+          provide: ApiService,
+          useValue: {
+            hid: () => 'h1',
+            timezone: () => 'America/Chicago',
+            get: (path: string) => {
+              if (path.includes('sections=health')) {
+                return health.asObservable();
+              }
+              if (path.includes('sections=identity')) {
+                return identity.asObservable().pipe(take(1));
+              }
+              if (path.includes('/members/')) {
+                return of(MEMBER);
+              }
+              return of([]);
+            },
+            post: () => of({}),
+            patch: () => of({}),
+            delete: () => of(undefined),
+            upload: () => of({}),
+          },
+        },
+      ],
+    }).compileComponents();
+    await TestBed.inject(Router).navigateByUrl('/people/m1');
+    const fixture = TestBed.createComponent(ProfilePage);
+    fixture.detectChanges();
+    identity.next({ first_name: 'Casey', last_name: 'Child', member_id: 'm1' });
+    fixture.detectChanges();
+    await fixture.whenStable();
+    fixture.componentInstance.reload();
+    const host = fixture.nativeElement as HTMLElement;
+    const healthTab = Array.from(host.querySelectorAll('button')).find((btn) =>
+      btn.textContent?.includes('Health'),
+    );
+    healthTab?.click();
+    health.next({
+      allergies: [{ id: 'a1', allergen: 'Peanuts', severity: 'severe', reaction: 'hives' }],
+      medications: [],
+    });
+    identity.next({ first_name: 'Casey', last_name: 'Child', member_id: 'm1' });
+    fixture.detectChanges();
+    await fixture.whenStable();
+    expect(host.textContent).toContain('Peanuts');
   });
 });

@@ -16,7 +16,7 @@ export class FormsArchivePage {
   readonly tab = signal<string>('');
 
   constructor() {
-    this.api.get<any[]>('/form-types').subscribe((rows) => {
+    this.api.get<any[]>('/form-types?summary=true').subscribe((rows) => {
       this.forms.set(rows);
       const first = rows[0]?.code;
       if (first) {
@@ -32,7 +32,9 @@ export class FormsArchivePage {
       return;
     }
     this.api
-      .get<any[]>(`/households/${hid}/logs?form_type_code=${encodeURIComponent(code)}`)
+      .get<any[]>(
+        `/households/${hid}/logs?form_type_code=${encodeURIComponent(code)}&summary=true`,
+      )
       .subscribe((rows) => this.logs.set(rows));
   }
 

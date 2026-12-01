@@ -12,6 +12,14 @@ export const ARRAY_WIDGETS = new Set([
   'child-multiselect',
 ]);
 
+export function schemaNeedsMembers(schema: {
+  properties?: Record<string, FieldSpec>;
+} | undefined): boolean {
+  return Object.entries(schema?.properties ?? {}).some(([key, spec]) =>
+    ARRAY_WIDGETS.has(resolveFormWidget(key, spec)),
+  );
+}
+
 export function resolveFormWidget(key: string, spec: FieldSpec): string {
   if (spec['x-widget']) {
     return spec['x-widget'];
