@@ -9,20 +9,18 @@ const apiMock = {
   hid: () => 'h1',
   timezone: () => 'America/Chicago',
   get: (path: string) => {
-    if (path === '/form-types') {
-      return of([
-        {
-          code: 'fire_drill',
-          name: 'Fire Drill',
-          schema: {
-            properties: {
-              date: { title: 'Date' },
-              meeting_point: { title: 'Meeting point' },
-              evacuation_seconds: { title: 'Seconds to evacuate' },
-            },
+    if (path.startsWith('/form-types')) {
+      return of({
+        code: 'fire_drill',
+        name: 'Fire Drill',
+        schema: {
+          properties: {
+            date: { title: 'Date' },
+            meeting_point: { title: 'Meeting point' },
+            evacuation_seconds: { title: 'Seconds to evacuate' },
           },
         },
-      ]);
+      });
     }
     if (path.endsWith('/logs/log-1')) {
       return of({
@@ -45,6 +43,117 @@ const apiMock = {
     return of([]);
   },
 };
+
+describe('FormViewPage data', () => {
+  it('loads the submitted form schema and skips members when the form does not name people', async () => {
+    const paths: string[] = [];
+    await TestBed.resetTestingModule();
+    await TestBed.configureTestingModule({
+      imports: [FormViewPage],
+      providers: [
+        provideHttpClient(),
+        provideRouter([{ path: 'forms/:id', component: FormViewPage }]),
+        {
+          provide: ActivatedRoute,
+          useValue: { snapshot: { paramMap: convertToParamMap({ id: 'log-1' }) } },
+        },
+        {
+          provide: ApiService,
+          useValue: {
+            hid: () => 'h1',
+            timezone: () => 'America/Chicago',
+            get: (path: string) => {
+              paths.push(path);
+              if (path === '/form-types/fire_drill') {
+                return of({
+                  code: 'fire_drill',
+                  name: 'Fire Drill',
+                  schema: {
+                    properties: {
+                      date: { title: 'Date' },
+                      meeting_point: { title: 'Meeting point' },
+                    },
+                  },
+                });
+              }
+              if (path.endsWith('/logs/log-1')) {
+                return of({
+                  id: 'log-1',
+                  form_type_code: 'fire_drill',
+                  form_name: 'Fire Drill',
+                  occurred_at: '2026-08-19T15:04:00',
+                  status: 'submitted',
+                  subject_name: null,
+                  payload: { date: '2026-08-19', meeting_point: 'Front oak' },
+                });
+              }
+              return of([]);
+            },
+          },
+        },
+      ],
+    }).compileComponents();
+    const fixture = TestBed.createComponent(FormViewPage);
+    fixture.detectChanges();
+    await fixture.whenStable();
+    fixture.detectChanges();
+    expect(paths).toContain('/form-types/fire_drill');
+    expect(paths).not.toContain('/form-types');
+    expect(paths.some((path) => path.includes('/members'))).toBe(false);
+    expect(fixture.nativeElement.textContent).toContain('Front oak');
+  });
+
+  it('shows a saved record when its form type has been removed', async () => {
+    const blobs: string[] = [];
+    await TestBed.resetTestingModule();
+    await TestBed.configureTestingModule({
+      imports: [FormViewPage],
+      providers: [
+        provideHttpClient(),
+        provideRouter([{ path: 'forms/:id', component: FormViewPage }]),
+        {
+          provide: ActivatedRoute,
+          useValue: { snapshot: { paramMap: convertToParamMap({ id: 'log-r' }) } },
+        },
+        {
+          provide: ApiService,
+          useValue: {
+            hid: () => 'h1',
+            timezone: () => 'America/Chicago',
+            get: (path: string) => {
+              if (path === '/form-types/retired_form') {
+                return throwError(() => ({ status: 404 }));
+              }
+              if (path.endsWith('/logs/log-r')) {
+                return of({
+                  id: 'log-r',
+                  form_type_code: 'retired_form',
+                  form_name: 'Old Visit',
+                  occurred_at: '2026-08-19T15:04:00',
+                  status: 'submitted',
+                  subject_name: null,
+                  payload: { kept_note: 'Still here' },
+                  attachments: [{ id: 'a1', filename: 'note.png', content_type: 'image/png' }],
+                });
+              }
+              return of([]);
+            },
+            getBlob: (path: string) => {
+              blobs.push(path);
+              return of(new Blob(['png'], { type: 'image/png' }));
+            },
+          },
+        },
+      ],
+    }).compileComponents();
+    const fixture = TestBed.createComponent(FormViewPage);
+    fixture.detectChanges();
+    await fixture.whenStable();
+    fixture.detectChanges();
+    expect(fixture.nativeElement.textContent).toContain('Still here');
+    expect(blobs.some((path) => path.includes('/attachments/a1'))).toBe(true);
+  });
+});
 
 describe('FormViewPage', () => {
   beforeEach(async () => {
@@ -97,19 +206,17 @@ describe('FormViewPage', () => {
             hid: () => 'h1',
             timezone: () => 'America/Chicago',
             get: (path: string) => {
-              if (path === '/form-types') {
-                return of([
-                  {
-                    code: 'journal_entry',
-                    name: 'Journal Entry',
-                    schema: {
-                      properties: {
-                        date: { title: 'Date' },
-                        incident: { title: 'Incident' },
-                      },
+              if (path.startsWith('/form-types')) {
+                return of({
+                  code: 'journal_entry',
+                  name: 'Journal Entry',
+                  schema: {
+                    properties: {
+                      date: { title: 'Date' },
+                      incident: { title: 'Incident' },
                     },
                   },
-                ]);
+                });
               }
               if (path.endsWith('/logs/log-2')) {
                 return of({
@@ -166,14 +273,12 @@ describe('FormViewPage', () => {
             hid: () => 'h1',
             timezone: () => 'America/Chicago',
             get: (path: string) => {
-              if (path === '/form-types') {
-                return of([
-                  {
-                    code: 'journal_entry',
-                    name: 'Journal Entry',
-                    schema: { properties: { incident: { title: 'Incident' } } },
-                  },
-                ]);
+              if (path.startsWith('/form-types')) {
+                return of({
+                  code: 'journal_entry',
+                  name: 'Journal Entry',
+                  schema: { properties: { incident: { title: 'Incident' } } },
+                });
               }
               if (path.endsWith('/logs/log-3')) {
                 return of({
@@ -237,14 +342,12 @@ describe('FormViewPage', () => {
             hid: () => 'h1',
             timezone: () => 'America/Chicago',
             get: (path: string) => {
-              if (path === '/form-types') {
-                return of([
-                  {
-                    code: 'training',
-                    name: 'Training',
-                    schema: { properties: { topic: { title: 'Topic' } } },
-                  },
-                ]);
+              if (path.startsWith('/form-types')) {
+                return of({
+                  code: 'training',
+                  name: 'Training',
+                  schema: { properties: { topic: { title: 'Topic' } } },
+                });
               }
               if (path.endsWith('/logs/log-4')) {
                 return of({
@@ -304,14 +407,12 @@ describe('FormViewPage', () => {
             hid: () => 'h1',
             timezone: () => 'America/Chicago',
             get: (path: string) => {
-              if (path === '/form-types') {
-                return of([
-                  {
-                    code: 'training',
-                    name: 'Training',
-                    schema: { properties: { topic: { title: 'Topic' } } },
-                  },
-                ]);
+              if (path.startsWith('/form-types')) {
+                return of({
+                  code: 'training',
+                  name: 'Training',
+                  schema: { properties: { topic: { title: 'Topic' } } },
+                });
               }
               if (path.endsWith('/logs/log-5')) {
                 return of({
@@ -368,19 +469,17 @@ describe('FormViewPage', () => {
             hid: () => 'h1',
             timezone: () => 'America/Chicago',
             get: (path: string) => {
-              if (path === '/form-types') {
-                return of([
-                  {
-                    code: 'behavior',
-                    name: 'Behavior',
-                    schema: {
-                      properties: {
-                        antecedent: { title: 'What was going on beforehand' },
-                        behavior: { title: 'What happened' },
-                      },
+              if (path.startsWith('/form-types')) {
+                return of({
+                  code: 'behavior',
+                  name: 'Behavior',
+                  schema: {
+                    properties: {
+                      antecedent: { title: 'What was going on beforehand' },
+                      behavior: { title: 'What happened' },
                     },
                   },
-                ]);
+                });
               }
               if (path.endsWith('/logs/log-b')) {
                 return of({

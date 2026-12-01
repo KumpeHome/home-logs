@@ -3,7 +3,7 @@ from __future__ import annotations
 from datetime import UTC, date, datetime
 
 from sqlalchemy import Select, or_, select
-from sqlalchemy.orm import Session, joinedload
+from sqlalchemy.orm import Session, joinedload, noload, selectinload
 
 from app.core.auth.management import IdentityDirectory, NoOpDirectory
 from app.core.errors import DomainError
@@ -182,11 +182,18 @@ class HouseholdService:
         return linked
 
     def list_members(
-        self, household_id: str, *, include_inactive: bool = False
+        self,
+        household_id: str,
+        *,
+        include_inactive: bool = False,
+        include_medications: bool = False,
     ) -> list[HouseholdMember]:
+        loader = joinedload(HouseholdMember.profile)
+        if include_medications:
+            loader = loader.selectinload(PersonProfile.medications)
         stmt: Select = (
             select(HouseholdMember)
-            .options(joinedload(HouseholdMember.profile))
+            .options(loader)
             .where(HouseholdMember.household_id == household_id)
         )
         if not include_inactive:
@@ -327,6 +334,28 @@ class HouseholdService:
         return member
 
 
+PROFILE_SECTIONS = {
+    "health": (
+        "allergies",
+        "medications",
+        "diagnoses",
+        "disabilities",
+        "otc_assignments",
+    ),
+    "team": ("clinicians", "professional_contacts", "emergency_contacts"),
+}
+
+
+def parse_profile_sections(raw: str | None) -> set[str] | None:
+    if raw is None:
+        return None
+    selected = {part.strip() for part in raw.split(",") if part.strip()}
+    unknown = selected - ({"identity"} | set(PROFILE_SECTIONS))
+    if unknown:
+        raise DomainError("Unknown profile section")
+    return selected
+
+
 NESTED = {
     "allergies": (Allergy, "allergen"),
     "medications": (Medication, "name"),
@@ -343,11 +372,32 @@ class ProfileService:
         self.db = db
         self.households = HouseholdService(db)
 
-    def get_profile(self, household_id: str, member_id: str) -> PersonProfile:
+    def get_profile(
+        self,
+        household_id: str,
+        member_id: str,
+        sections: set[str] | None = None,
+    ) -> PersonProfile:
         member = self.households.get_member(household_id, member_id)
         if member.profile is None:
             raise DomainError("Profile not found", 404)
-        return member.profile
+        if sections is None:
+            return member.profile
+        options = []
+        for name, relations in PROFILE_SECTIONS.items():
+            for relation in relations:
+                attr = getattr(PersonProfile, relation)
+                if name in sections:
+                    options.append(selectinload(attr))
+                else:
+                    options.append(noload(attr))
+        stmt = (
+            select(PersonProfile)
+            .where(PersonProfile.id == member.profile.id)
+            .options(*options)
+            .execution_options(populate_existing=True)
+        )
+        return self.db.scalars(stmt).one()
 
     def update_profile(
         self, household_id: str, member_id: str, data: ProfileUpdate, actor

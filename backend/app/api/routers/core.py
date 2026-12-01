@@ -1,6 +1,6 @@
 from typing import Annotated
 
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, Response
 from fastapi.responses import FileResponse
 from sqlalchemy import select
 from sqlalchemy.orm import Session
@@ -84,7 +84,9 @@ def me(
 def permission_catalog(
     user: Annotated[AuthUser, Depends(get_current_user)],
     db: Annotated[Session, Depends(get_db)],
+    response: Response,
 ) -> list[dict]:
+    response.headers["Cache-Control"] = "private, max-age=86400"
     return PermissionService(db).catalog()
 
 

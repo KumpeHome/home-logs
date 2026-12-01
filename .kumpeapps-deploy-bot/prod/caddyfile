@@ -9,7 +9,7 @@ homelogs.kumpe.app {
 
   handle /api/auth/token {
     import rate_limit_login
-    reverse_proxy {{nebula.ip}}:9000 {
+    reverse_proxy 172.16.16.12:9000 {
       import reverse_proxy_defaults
       header_up Host {host}
       header_up X-Forwarded-Proto {scheme}
@@ -19,7 +19,7 @@ homelogs.kumpe.app {
 
   handle /api* {
     import rate_limit_api
-    reverse_proxy {{nebula.ip}}:9000 {
+    reverse_proxy 172.16.16.12:9000 {
       import reverse_proxy_defaults
       header_up Host {host}
       header_up X-Forwarded-Proto {scheme}
@@ -29,7 +29,7 @@ homelogs.kumpe.app {
 
   handle {
     import rate_limit_general
-    reverse_proxy {{nebula.ip}}:9080 {
+    reverse_proxy 172.16.16.12:9080 {
       import reverse_proxy_defaults
     }
   }

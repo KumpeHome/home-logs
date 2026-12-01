@@ -26,6 +26,7 @@ from app.core.auth.user import AuthUser
 from app.core.errors import DomainError
 from app.db.session import get_db
 from app.exports.service import OfficialExportService
+from app.forms.catalog import FORM_TYPES
 from app.permissions.service import PermissionService
 from app.schemas import (
     AllergyIn,
@@ -52,7 +53,11 @@ from app.schemas import (
     ProfileUpdate,
     RefillIn,
 )
-from app.services.households import HouseholdService, ProfileService
+from app.services.households import (
+    HouseholdService,
+    ProfileService,
+    parse_profile_sections,
+)
 from app.services.operations import (
     DashboardService,
     DisciplineService,
@@ -62,6 +67,7 @@ from app.services.operations import (
     LogService,
     serialize_discipline,
     serialize_log,
+    serialize_logs,
     serialize_medication,
     serialize_member,
     serialize_profile,
@@ -70,6 +76,8 @@ from app.services.otc import OtcService, serialize_assignment, serialize_otc
 from app.storage.documents import is_pdf
 from app.storage.files import LocalFileStore
 from app.storage.images import IMAGE_EXTENSIONS, normalize_image, sniff_image_media_type
+
+CATALOG_CACHE = "private, max-age=86400"
 
 
 def stored_file_response(
@@ -224,10 +232,12 @@ def get_profile(
     user: Annotated[AuthUser, Depends(require_scopes(PROFILES_READ))],
     service: Annotated[HouseholdService, Depends(household_service)],
     db: Annotated[Session, Depends(get_db)],
+    sections: str | None = None,
 ) -> dict:
     service.require_membership(household_id, user)
-    profile = ProfileService(db).get_profile(household_id, member_id)
-    return serialize_profile(profile)
+    selected = parse_profile_sections(sections)
+    profile = ProfileService(db).get_profile(household_id, member_id, sections=selected)
+    return serialize_profile(profile, sections=selected)
 
 
 @members_router.patch("/households/{household_id}/members/{member_id}/profile")
@@ -480,15 +490,31 @@ def delete_nested(
 def form_types(
     user: Annotated[AuthUser, Depends(require_scopes(LOGS_READ))],
     db: Annotated[Session, Depends(get_db)],
+    response: Response,
+    summary: bool = False,
 ) -> list[dict]:
-    return LogService(db).list_types()
+    response.headers["Cache-Control"] = CATALOG_CACHE
+    return LogService(db).list_types(include_schema=not summary)
+
+
+@logs_router.get("/form-types/{code}")
+def form_type(
+    code: str,
+    user: Annotated[AuthUser, Depends(require_scopes(LOGS_READ))],
+    db: Annotated[Session, Depends(get_db)],
+    response: Response,
+) -> dict:
+    response.headers["Cache-Control"] = CATALOG_CACHE
+    return LogService(db).type_detail(code)
 
 
 @logs_router.get("/export-forms")
 def export_forms(
     user: Annotated[AuthUser, Depends(require_scopes(LOGS_EXPORT))],
     db: Annotated[Session, Depends(get_db)],
+    response: Response,
 ) -> list[dict]:
+    response.headers["Cache-Control"] = CATALOG_CACHE
     return OfficialExportService(db).list_forms()
 
 
@@ -543,21 +569,31 @@ def list_logs(
     form_type_code: str | None = None,
     member_id: str | None = None,
     status: str | None = None,
+    summary: bool = False,
+    limit: int | None = Query(default=None, ge=1, le=200),
 ) -> list[dict]:
-    service.require_membership(household_id, user)
-    PermissionService(db).require(household_id, user, "tab.logs", "view")
+    member = service.require_membership(household_id, user)
     perms = PermissionService(db)
+    if not perms.can_member(member, "tab.logs", "view"):
+        raise DomainError("You do not have permission to do that.", 403)
+    allowed = None if member.household_role == "admin" else set(perms.stored(member))
+
+    def can_view(code: str) -> bool:
+        return allowed is None or (f"form.{code}", "view") in allowed
+
+    if form_type_code:
+        codes = [form_type_code] if can_view(form_type_code) else []
+    else:
+        codes = [item.code for item in FORM_TYPES if can_view(item.code)]
     entries = LogService(db).list_logs(
         household_id,
-        form_type_code=form_type_code,
+        form_type_codes=codes,
         member_id=member_id,
         status=status,
+        limit=limit,
+        summary=summary,
     )
-    return [
-        serialize_log(entry, db)
-        for entry in entries
-        if perms.can(household_id, user, f"form.{entry.form_type_code}", "view")
-    ]
+    return serialize_logs(entries, db, summary=summary)
 
 
 @logs_router.get("/households/{household_id}/logs-export")

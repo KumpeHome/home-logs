@@ -5,6 +5,7 @@ import { catchError, forkJoin, of, firstValueFrom } from 'rxjs';
 import { ApiService } from '../../core/api.service';
 import { AuthService } from '../../core/auth.service';
 import { NamedMember, SubmissionField, submissionFields } from '../../shared/log-display';
+import { schemaNeedsMembers } from '../../shared/form-widget';
 
 type LogAttachment = { id: string; filename: string; content_type: string };
 type PhotoView = LogAttachment & { url: string };
@@ -42,17 +43,25 @@ export class FormViewPage implements OnDestroy {
   constructor() {
     const id = this.route.snapshot.paramMap.get('id')!;
     const hid = this.api.hid();
-    forkJoin({
-      log: this.api.get<any>(`/households/${hid}/logs/${id}`),
-      forms: this.api.get<any[]>('/form-types'),
-      members: this.api
-        .get<NamedMember[]>(`/households/${hid}/members`)
-        .pipe(catchError(() => of<NamedMember[]>([]))),
-    }).subscribe((bundle) => {
-      this.log.set(bundle.log);
-      const form = bundle.forms.find((item) => item.code === bundle.log.form_type_code);
-      this.fields.set(submissionFields(form?.schema, bundle.log.payload, bundle.members));
-      this.loadPhotos(bundle.log.attachments ?? []);
+    this.api.get<any>(`/households/${hid}/logs/${id}`).subscribe((log) => {
+      this.log.set(log);
+      this.api
+        .get<any>(`/form-types/${log.form_type_code}`)
+        .pipe(catchError(() => of(null)))
+        .subscribe((form) => {
+          const show = (members: NamedMember[]) => {
+            this.fields.set(submissionFields(form?.schema, log.payload, members));
+            this.loadPhotos(log.attachments ?? []);
+          };
+          if (!schemaNeedsMembers(form?.schema)) {
+            show([]);
+            return;
+          }
+          this.api
+            .get<NamedMember[]>(`/households/${hid}/members`)
+            .pipe(catchError(() => of<NamedMember[]>([])))
+            .subscribe(show);
+        });
     });
   }
 

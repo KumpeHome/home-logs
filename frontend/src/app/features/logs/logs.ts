@@ -243,7 +243,7 @@ export class LogsPage {
   readonly photoAccept = PHOTO_ACCEPT;
 
   constructor() {
-    this.api.get<any[]>('/form-types').subscribe((rows) => {
+    this.api.get<any[]>('/form-types?summary=true').subscribe((rows) => {
       const allowed = rows.filter((row) => this.auth.can(`form.${row.code}`, 'add'));
       this.forms.set(allowed);
       this.formCode = allowed[0]?.code ?? 'daily_care';
@@ -271,25 +271,48 @@ export class LogsPage {
     this.certificate = null;
     this.loadMembers();
     const form = this.forms().find((item) => item.code === this.formCode);
-    this.selected.set(form);
-    if (form?.code === 'medication_administration') {
-      this.mar = this.emptyMar();
-      this.meds.set([]);
-      if (this.memberId) {
-        const householdId = this.api.hid();
-        forkJoin({
-          profile: this.api.get<{
-            medications?: AdministerableMed[];
-            otc_medications?: AdministerableMed[];
-          }>(`/households/${householdId}/members/${this.memberId}/profile`),
-          catalog: this.api.get<AdministerableMed[]>(`/households/${householdId}/otc-medications`),
-        }).subscribe(({ profile, catalog }) => {
-          const rows = administerableChoices(profile, catalog);
-          this.meds.set(rows);
-          this.mar.medication_id = rows[0]?.id ?? '';
-        });
-      }
+    if (!form) {
+      this.selected.set(null);
+      return;
     }
+    if (form.schema) {
+      this.openForm(form);
+      return;
+    }
+    const requested = form.code;
+    this.api.get<any>(`/form-types/${requested}`).subscribe((full) => {
+      this.forms.update((rows) =>
+        rows.map((row) => (row.code === full.code ? { ...row, ...full } : row)),
+      );
+      if (full.code !== this.formCode) {
+        return;
+      }
+      this.openForm(full);
+    });
+  }
+
+  private openForm(form: any): void {
+    this.selected.set(form);
+    if (form?.code !== 'medication_administration') {
+      return;
+    }
+    this.mar = this.emptyMar();
+    this.meds.set([]);
+    if (!this.memberId) {
+      return;
+    }
+    const householdId = this.api.hid();
+    forkJoin({
+      profile: this.api.get<{
+        medications?: AdministerableMed[];
+        otc_medications?: AdministerableMed[];
+      }>(`/households/${householdId}/members/${this.memberId}/profile?sections=health`),
+      catalog: this.api.get<AdministerableMed[]>(`/households/${householdId}/otc-medications`),
+    }).subscribe(({ profile, catalog }) => {
+      const rows = administerableChoices(profile, catalog);
+      this.meds.set(rows);
+      this.mar.medication_id = rows[0]?.id ?? '';
+    });
   }
 
   async onPhotos(event: Event): Promise<void> {
@@ -419,7 +442,7 @@ export class LogsPage {
 
   refresh(): void {
     this.api
-      .get<any[]>(`/households/${this.api.hid()}/logs`)
+      .get<any[]>(`/households/${this.api.hid()}/logs?summary=true&limit=25`)
       .subscribe((rows) => this.logs.set(rows));
   }
 

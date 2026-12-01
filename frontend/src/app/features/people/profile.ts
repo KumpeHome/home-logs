@@ -2,7 +2,7 @@ import { Component, inject, signal } from '@angular/core';
 import { ActivatedRoute, RouterLink } from '@angular/router';
 import { FormsModule } from '@angular/forms';
 import { DatePipe } from '@angular/common';
-import { catchError, forkJoin, of } from 'rxjs';
+import { catchError, forkJoin, Observable, of } from 'rxjs';
 import { ApiService } from '../../core/api.service';
 import { AuthService } from '../../core/auth.service';
 import { MemberPhoto } from '../../shared/member-photo';
@@ -117,34 +117,122 @@ export class ProfilePage {
     this.refresh(id, true);
   }
 
+  openTab(next: Tab): void {
+    this.tab.set(next);
+    this.ensureTab(next);
+  }
+
+  private readonly loaded = new Set<string>();
+  private readonly pending = new Set<string>();
+  private viewGeneration = 0;
+
   private refresh(id: string, resetUi = false): void {
+    this.viewGeneration += 1;
+    const generation = this.viewGeneration;
+    this.loaded.clear();
+    this.pending.clear();
     const hid = this.api.hid();
-    const empty = catchError(() => of([] as any[]));
     forkJoin({
       member: this.api.get<any>(`/households/${hid}/members/${id}`),
-      profile: this.api.get<any>(`/households/${hid}/members/${id}/profile`),
-      otc: this.api.get<any[]>(`/households/${hid}/otc-medications`).pipe(empty),
-      logs: this.api.get<any[]>(`/households/${hid}/logs?member_id=${id}`).pipe(empty),
-      enrollments: this.api
-        .get<any[]>(`/households/${hid}/enrollments?member_id=${id}`)
-        .pipe(empty),
-      documents: this.api.get<any[]>(`/households/${hid}/documents?member_id=${id}`).pipe(empty),
-      discipline: this.api.get<any[]>(`/households/${hid}/discipline?member_id=${id}`).pipe(empty),
+      profile: this.api.get<any>(`/households/${hid}/members/${id}/profile?sections=identity`),
     }).subscribe((bundle) => {
+      if (generation !== this.viewGeneration) {
+        return;
+      }
       this.member.set(bundle.member);
-      this.profile.set(bundle.profile);
-      this.otcCatalog.set(bundle.otc as any[]);
+      this.profile.update((current) => ({ ...(current ?? {}), ...bundle.profile }));
       this.otcId = '';
-      this.logs.set(bundle.logs as any[]);
-      this.enrollments.set(bundle.enrollments as any[]);
-      this.documents.set(bundle.documents as any[]);
-      this.discipline.set(bundle.discipline as any[]);
       if (resetUi) {
         this.editing.set(false);
         this.adding.set(null);
         this.editingMedId.set(null);
       }
+      this.ensureTab(this.tab(), id);
+    });
+  }
+
+  private ensureTab(next: Tab, id = this.memberId()): void {
+    if (next === 'health') {
+      this.loadProfileSection(id, 'health');
+      this.loadOnce(
+        `otc:${id}`,
+        () => this.api.get<any[]>(`/households/${this.api.hid()}/otc-medications`),
+        (rows) => this.otcCatalog.set(rows),
+      );
+    }
+    if (next === 'team') {
+      this.loadProfileSection(id, 'team');
+    }
+    if (next === 'school') {
+      this.loadOnce(
+        `school:${id}`,
+        () =>
+          this.api
+            .get<any[]>(`/households/${this.api.hid()}/enrollments?member_id=${id}`)
+            .pipe(catchError(() => of([]))),
+        (rows) => this.enrollments.set(rows),
+      );
+    }
+    if (next === 'records') {
+      this.loadOnce(
+        `records:${id}`,
+        () => this.loadRecords(id),
+        (bundle) => {
+          this.logs.set(bundle.logs as any[]);
+          this.documents.set(bundle.documents as any[]);
+          this.discipline.set(bundle.discipline as any[]);
+        },
+      );
+    }
+    if (next === 'permissions') {
       this.loadPermissions(id);
+    }
+  }
+
+  private loadOnce<T>(key: string, load: () => Observable<T>, apply: (value: T) => void): void {
+    if (this.loaded.has(key) || this.pending.has(key)) {
+      return;
+    }
+    const generation = this.viewGeneration;
+    this.pending.add(key);
+    load().subscribe({
+      next: (value) => {
+        if (generation !== this.viewGeneration) {
+          return;
+        }
+        this.pending.delete(key);
+        this.loaded.add(key);
+        apply(value);
+      },
+      error: () => {
+        if (generation !== this.viewGeneration) {
+          return;
+        }
+        this.pending.delete(key);
+      },
+    });
+  }
+
+  private loadProfileSection(id: string, section: 'health' | 'team'): void {
+    this.loadOnce(
+      `profile:${section}:${id}`,
+      () =>
+        this.api.get<any>(
+          `/households/${this.api.hid()}/members/${id}/profile?sections=${section}`,
+        ),
+      (profile) => {
+        this.profile.update((current) => ({ ...(current ?? {}), ...profile }));
+      },
+    );
+  }
+
+  private loadRecords(id: string) {
+    const hid = this.api.hid();
+    const empty = catchError(() => of([] as any[]));
+    return forkJoin({
+      logs: this.api.get<any[]>(`/households/${hid}/logs?member_id=${id}&summary=true`).pipe(empty),
+      documents: this.api.get<any[]>(`/households/${hid}/documents?member_id=${id}`).pipe(empty),
+      discipline: this.api.get<any[]>(`/households/${hid}/discipline?member_id=${id}`).pipe(empty),
     });
   }
 

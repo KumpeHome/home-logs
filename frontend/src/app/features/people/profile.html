@@ -25,21 +25,21 @@
   </header>
 
   <nav class="tabs">
-    <button type="button" [class.on]="tab() === 'overview'" (click)="tab.set('overview')">
+    <button type="button" [class.on]="tab() === 'overview'" (click)="openTab('overview')">
       Overview
     </button>
-    <button type="button" [class.on]="tab() === 'health'" (click)="tab.set('health')">
+    <button type="button" [class.on]="tab() === 'health'" (click)="openTab('health')">
       Health
     </button>
-    <button type="button" [class.on]="tab() === 'school'" (click)="tab.set('school')">
+    <button type="button" [class.on]="tab() === 'school'" (click)="openTab('school')">
       School
     </button>
-    <button type="button" [class.on]="tab() === 'team'" (click)="tab.set('team')">Team</button>
-    <button type="button" [class.on]="tab() === 'records'" (click)="tab.set('records')">
+    <button type="button" [class.on]="tab() === 'team'" (click)="openTab('team')">Team</button>
+    <button type="button" [class.on]="tab() === 'records'" (click)="openTab('records')">
       Records
     </button>
     @if (canManagePermissions()) {
-      <button type="button" [class.on]="tab() === 'permissions'" (click)="tab.set('permissions')">
+      <button type="button" [class.on]="tab() === 'permissions'" (click)="openTab('permissions')">
         Permissions
       </button>
     }

@@ -18,7 +18,7 @@ vm_hostname: kumpehome-logs
 authorized_admins:
   - github.repo.admins
   # - github.org.kumpeapps.team.vm-admins  # Requires org-level GitHub App permissions
-  # - justinkumpe  # Or specify individual usernames
+  - justinkumpe
 
 # Domains for reverse proxy
 domains:

@@ -48,14 +48,13 @@ export class BelongingInventory implements OnInit {
   reload(householdId = this.householdId(), memberId = this.memberId()): void {
     this.error.set(null);
     forkJoin({
-      forms: this.api.get<FormType[]>('/form-types'),
+      form: this.api.get<FormType>('/form-types/personal_belonging'),
       logs: this.api.get<BelongingRow[]>(
         `/households/${householdId}/logs?member_id=${memberId}&form_type_code=personal_belonging`,
       ),
     }).subscribe({
       next: (bundle) => {
-        const form = bundle.forms.find((item) => item.code === 'personal_belonging');
-        const categories = form?.schema?.properties?.item_category?.enum ?? [];
+        const categories = bundle.form?.schema?.properties?.item_category?.enum ?? [];
         if (categories.length) {
           this.categories.set(categories);
         }

@@ -32,10 +32,12 @@ describe('BelongingInventory', () => {
   let fixture: ComponentFixture<BelongingInventory>;
   let posted: { path: string; body: unknown } | null;
   let items: unknown[];
+  let paths: string[];
 
   beforeEach(async () => {
     posted = null;
     items = [SHOE];
+    paths = [];
     await TestBed.configureTestingModule({
       imports: [BelongingInventory],
       providers: [
@@ -43,8 +45,9 @@ describe('BelongingInventory', () => {
           provide: ApiService,
           useValue: {
             get: (path: string) => {
-              if (path === '/form-types') {
-                return of(FORM_TYPES);
+              paths.push(path);
+              if (path === '/form-types/personal_belonging') {
+                return of(FORM_TYPES[0]);
               }
               return of(items);
             },
@@ -70,6 +73,8 @@ describe('BelongingInventory', () => {
 
   it('shows the current inventory for the person', () => {
     const host = fixture.nativeElement as HTMLElement;
+    expect(paths).toContain('/form-types/personal_belonging');
+    expect(paths).not.toContain('/form-types');
     expect(host.textContent).toContain('Personal belonging inventory');
     expect(host.textContent).toContain('Shoes');
     expect(host.textContent).toContain('Nike size 5');
@@ -152,8 +157,8 @@ describe('BelongingInventory load errors', () => {
           provide: ApiService,
           useValue: {
             get: (path: string) => {
-              if (path === '/form-types') {
-                return of(FORM_TYPES);
+              if (path === '/form-types/personal_belonging') {
+                return of(FORM_TYPES[0]);
               }
               return throwError(() => ({ status: 403 }));
             },
